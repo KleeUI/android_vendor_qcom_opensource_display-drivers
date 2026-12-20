@@ -631,6 +631,8 @@ error:
 	return rc;
 }
 
+static void cupid_backlight_locked(struct dsi_panel *panel, u32 level);
+
 int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 {
 	int rc = 0;
@@ -646,6 +648,8 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 		break;
 	case DSI_BACKLIGHT_DCS:
 		rc = dsi_panel_update_backlight(panel, bl_lvl);
+		if (!rc)
+			cupid_backlight_locked(panel, bl_lvl);
 		break;
 	case DSI_BACKLIGHT_EXTERNAL:
 		break;
@@ -3492,6 +3496,8 @@ static int dsi_panel_parse_esd_cmds(struct dsi_panel_cmd_set *set,
 	return 0;
 }
 
+#include "cupid_lhbm.h"
+
 static void dsi_panel_esd_config_deinit(struct drm_panel_esd_config *esd_config)
 {
 	kfree(esd_config->status_buf);
@@ -3903,6 +3909,7 @@ error:
 
 void dsi_panel_put(struct dsi_panel *panel)
 {
+	dsi_panel_unregister_cupid_fod(panel);
 	drm_panel_remove(&panel->drm_panel);
 
 	/* free resources allocated for ESD check */
@@ -3968,6 +3975,8 @@ error_pinctrl_deinit:
 	(void)dsi_panel_pinctrl_deinit(panel);
 exit:
 	mutex_unlock(&panel->panel_lock);
+	if (!rc)
+		cupid_register(panel);
 	return rc;
 }
 
@@ -3980,6 +3989,7 @@ int dsi_panel_drv_deinit(struct dsi_panel *panel)
 		return -EINVAL;
 	}
 
+	dsi_panel_unregister_cupid_fod(panel);
 	mutex_lock(&panel->panel_lock);
 
 	rc = panel->panel_ops.bl_unregister(panel);
@@ -4564,6 +4574,7 @@ int dsi_panel_set_lp1(struct dsi_panel *panel)
 	}
 
 	mutex_lock(&panel->panel_lock);
+	cupid_suspend_locked(panel);
 	if (!panel->panel_initialized)
 		goto exit;
 
@@ -4597,6 +4608,7 @@ int dsi_panel_set_lp2(struct dsi_panel *panel)
 	}
 
 	mutex_lock(&panel->panel_lock);
+	cupid_suspend_locked(panel);
 	if (!panel->panel_initialized)
 		goto exit;
 
@@ -4635,6 +4647,8 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_NOLP cmd, rc=%d\n",
 		       panel->name, rc);
 exit:
+	if (!rc && READ_ONCE(cupid_panel) == panel)
+		cupid_suspended = false;
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -4987,6 +5001,8 @@ int dsi_panel_enable(struct dsi_panel *panel)
 	panel->panel_initialized = true;
 
 error:
+	if (!rc && READ_ONCE(cupid_panel) == panel)
+		cupid_suspended = false;
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -5023,6 +5039,7 @@ int dsi_panel_pre_disable(struct dsi_panel *panel)
 	}
 
 	mutex_lock(&panel->panel_lock);
+	cupid_suspend_locked(panel);
 
 	if (gpio_is_valid(panel->bl_config.en_gpio))
 		gpio_set_value(panel->bl_config.en_gpio, 0);
@@ -5049,6 +5066,7 @@ int dsi_panel_disable(struct dsi_panel *panel)
 	}
 
 	mutex_lock(&panel->panel_lock);
+	cupid_suspend_locked(panel);
 
 	/* Avoid sending panel off commands when ESD recovery is underway */
 	if (!atomic_read(&panel->esd_recovery_pending)) {

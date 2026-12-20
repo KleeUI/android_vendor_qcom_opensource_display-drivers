@@ -3562,6 +3562,7 @@ static int dsi_display_mipi_host_deinit(struct dsi_display *display)
 	int rc = 0;
 	struct mipi_dsi_host *host = &display->host;
 
+	dsi_panel_unregister_cupid_fod(display->panel);
 	mipi_dsi_host_unregister(host);
 
 	host->dev = NULL;
